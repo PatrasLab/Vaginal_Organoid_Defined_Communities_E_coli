@@ -1,0 +1,49 @@
+set -euo pipefail
+
+#activate environment
+module load anaconda3 
+source activate /envs/minimap2
+
+# ==============================================================================
+# ENVIRONMENT PIPELINE PROFILES
+# ==============================================================================
+MASTER_REFERENCE="combined_community_reference.fasta" 
+SAMPLES_DIR="./demux_16s"                      
+FILE_EXTENSION="fastq"                         
+READ_TYPE="pb"                                
+THREADS=4                                      
+OUTPUT_DIR="./mapping_results"                 
+# ==============================================================================
+
+# Ensure directory is generated explicitly before starting alignment cycles
+mkdir -p "$OUTPUT_DIR"
+
+PRESET=$([ "$READ_TYPE" == "pb" ] && echo "map-pb" || echo "map-ont")
+
+echo "[1/2] Aligning samples..."
+for sample_path in "$SAMPLES_DIR"/*."$FILE_EXTENSION"; do
+    [ -e "$sample_path" ] || continue
+    
+    filename=$(basename -- "$sample_path")
+    sample_id="${filename%."$FILE_EXTENSION"}"
+    
+    # Run mapping tasks directly using environmental path expansions
+    minimap2 -a -x "$PRESET" -t "$THREADS" "$MASTER_REFERENCE" "$sample_path" > "${OUTPUT_DIR}/${sample_id}_raw.sam" 2>/dev/null
+    samtools view -h -F 2308 "${OUTPUT_DIR}/${sample_id}_raw.sam" > "${OUTPUT_DIR}/${sample_id}_primary.sam"
+    
+    samtools sort -@ "$THREADS" "${OUTPUT_DIR}/${sample_id}_primary.sam" -o "${OUTPUT_DIR}/${sample_id}_final.bam"
+    samtools index "${OUTPUT_DIR}/${sample_id}_final.bam"
+    
+    samtools view "${OUTPUT_DIR}/${sample_id}_final.bam" | awk -v sample="$sample_id" '
+    BEGIN {print "Read_ID\tAssigned_Isolate\tSample_ID"}
+    {print $1 "\t" $3 "\t" sample}' > "${OUTPUT_DIR}/${sample_id}_assignments.txt"
+    
+    rm "${OUTPUT_DIR}/${sample_id}_raw.sam" "${OUTPUT_DIR}/${sample_id}_primary.sam"
+done
+
+# Execute Python Matrix compiler passing local arguments explicitly
+echo "[2/2] Compiling matrix summary..."
+MATRIX_OUT="${OUTPUT_DIR}/complete_community_matrix.txt"
+python3 compile_matrix.py "$OUTPUT_DIR" "$MATRIX_OUT"
+
+echo "Pipeline Run Complete."
